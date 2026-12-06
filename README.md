@@ -21,7 +21,7 @@ Quick Links:
     <!-- <img src="./img/Nano_Sloth_V2.png" width="212" height="261" align="center" title="Nano_Sloth_V2"/> -->
 </div>
 The pironman is used on Raspberry Pi to control OLED to display system status information, control cooling fan and RGB light strip and so on.
-When RaspAP is running, the OLED also shows its SSID, the number of connected access point clients, and system uptime.
+When RaspAP is running, the OLED also shows its access point IP, SSID, number of connected clients, and system uptime.
 
 
 <a id="update"></a>

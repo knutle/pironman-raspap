@@ -295,8 +295,8 @@ def main():
     global fan_temp, power_key_pin, screen_off_time, rgb_color, rgb_pin
     global oled_stat, screen_always_on
 
-    ip = 'DISCONNECT'
-    last_ip = 'DISCONNECT'
+    ap_ip = None
+    ap_ip_query_failed = None
     ap_clients = None
     ap_ssid = None
     last_ap_client_update = 0
@@ -369,22 +369,17 @@ def main():
             elif disk_total >= 100:
                 disk_unit = 'G2'
   
-            # get ip if disconnected
-            ip = getIPAddress()
-
-            if last_ip != ip:
-                last_ip = ip
-                log("Get IP: %s" %ip)
-
             ap_status_interval = (
                 ap_status_retry_interval
-                if ap_clients is None or ap_ssid is None
+                if ap_ip is None or ap_clients is None or ap_ssid is None
                 else ap_status_update_interval
             )
             if time.time() - last_ap_client_update >= ap_status_interval:
                 first_ap_status_update = last_ap_client_update == 0
+                previous_ap_ip = ap_ip
                 previous_ap_clients = ap_clients
                 previous_ap_ssid = ap_ssid
+                ap_ip = get_ap_ip()
                 ap_clients = get_connected_ap_clients()
                 ap_ssid = get_ap_ssid()
                 last_ap_client_update = time.time()
@@ -392,8 +387,17 @@ def main():
                 if first_ap_status_update:
                     log('Try AP info update')
 
+                if ap_ip is None and ap_ip_query_failed is not True:
+                    log('Unable to read AP IP address')
+                    ap_ip_query_failed = True
+                elif ap_ip is not None and ap_ip_query_failed is True:
+                    log('AP IP address query recovered')
+                    ap_ip_query_failed = False
+                elif first_ap_status_update or ap_ip != previous_ap_ip:
+                    log(f'AP IP update success: {ap_ip}')
+
                 if ap_clients is None and ap_client_query_failed is not True:
-                    log('Unable to read connected AP clients from hostapd')
+                    log('Unable to read connected AP clients from iw')
                     ap_client_query_failed = True
                 elif ap_clients is not None and ap_client_query_failed is True:
                     log('Connected AP client query recovered')
@@ -449,7 +453,7 @@ def main():
             # IP
             draw.rectangle((ip_rect.x-13,ip_rect.y,ip_rect.x+ip_rect.width,ip_rect.height), outline=1, fill=1)
             draw.pieslice((ip_rect.x-25,ip_rect.y,ip_rect.x-3,ip_rect.height+10), start=270, end=0, fill=0, outline=0)
-            draw_text(f'AP: {ip}', *ip_rect.coord(), 0)
+            draw_text(f'AP: {ap_ip or "--"}', *ip_rect.coord(), 0)
             client_count = '--' if ap_clients is None else ap_clients
             ssid = '--' if ap_ssid is None else ap_ssid
             if len(ssid) > 8:

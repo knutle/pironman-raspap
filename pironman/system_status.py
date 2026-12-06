@@ -85,22 +85,88 @@ def getMAC():
     return MACs
 
 
-_last_ap_clients_error = None
+HOSTAPD_CONF = '/etc/hostapd/hostapd.conf'
+_AP_COMMAND_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 
 
-def get_connected_ap_clients(interface='wlan0'):
-    global _last_ap_clients_error
+def _read_hostapd_config():
+    config = {}
+    try:
+        with open(HOSTAPD_CONF, 'r', encoding='utf-8') as config_file:
+            for line in config_file:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, value = line.split('=', 1)
+                config[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return config
 
+
+def get_ap_interface():
+    return _read_hostapd_config().get('interface') or 'wlan0'
+
+
+_last_ap_ip_error = None
+
+
+def get_ap_ip(interface=None):
+    global _last_ap_ip_error
+
+    interface = interface or get_ap_interface()
     try:
         result = subprocess.run(
-            ['hostapd_cli', '-i', interface, 'list_sta'],
+            ['ip', '-4', '-o', 'addr', 'show', 'dev', interface],
             capture_output=True,
             text=True,
             timeout=2,
             check=False,
+            env=_AP_COMMAND_ENV,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        message = f'hostapd_cli list_sta failed for {interface}: {error}'
+        message = f'ip address query failed for {interface}: {error}'
+        if message != _last_ap_ip_error:
+            log(message)
+        _last_ap_ip_error = message
+        return None
+
+    if result.returncode != 0:
+        output = '; '.join(
+            value.strip() for value in (result.stdout, result.stderr) if value
+        )
+        message = (
+            f'ip address query failed for {interface} '
+            f'(exit {result.returncode}): {output}'
+        )
+        if message != _last_ap_ip_error:
+            log(message)
+        _last_ap_ip_error = message
+        return None
+
+    _last_ap_ip_error = None
+    match = re.search(r'\binet (\d+\.\d+\.\d+\.\d+)', result.stdout)
+    return match.group(1) if match else None
+
+
+_last_ap_clients_error = None
+
+
+def get_connected_ap_clients(interface=None):
+    global _last_ap_clients_error
+
+    interface = interface or get_ap_interface()
+    try:
+        result = subprocess.run(
+            ['iw', 'dev', interface, 'station', 'dump'],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+            env=_AP_COMMAND_ENV,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        message = f'iw station query failed for {interface}: {error}'
         if message != _last_ap_clients_error:
             log(message)
         _last_ap_clients_error = message
@@ -111,7 +177,7 @@ def get_connected_ap_clients(interface='wlan0'):
             value.strip() for value in (result.stdout, result.stderr) if value
         )
         message = (
-            f'hostapd_cli list_sta failed for {interface} '
+            f'iw station query failed for {interface} '
             f'(exit {result.returncode}): {output}'
         )
         if message != _last_ap_clients_error:
@@ -119,13 +185,17 @@ def get_connected_ap_clients(interface='wlan0'):
         _last_ap_clients_error = message
         return None
 
-    stations = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if any(
-        re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', station) is None
-        for station in stations
-    ):
+    stations = re.findall(
+        r'^Station ((?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\b',
+        result.stdout,
+        re.MULTILINE,
+    )
+    has_station_lines = any(
+        line.startswith('Station ') for line in result.stdout.splitlines()
+    )
+    if has_station_lines and not stations:
         message = (
-            f'hostapd_cli list_sta returned invalid output for {interface}: '
+            f'iw station query returned invalid output for {interface}: '
             f'{result.stdout.strip()}'
         )
         if message != _last_ap_clients_error:
@@ -140,19 +210,27 @@ def get_connected_ap_clients(interface='wlan0'):
 _last_ap_ssid_error = None
 
 
-def get_ap_ssid(interface='wlan0'):
+def get_ap_ssid(interface=None):
     global _last_ap_ssid_error
 
+    config = _read_hostapd_config()
+    ssid = config.get('ssid')
+    if ssid:
+        _last_ap_ssid_error = None
+        return ssid
+
+    interface = interface or config.get('interface') or 'wlan0'
     try:
         result = subprocess.run(
-            ['hostapd_cli', '-i', interface, 'get_config'],
+            ['iw', 'dev', interface, 'info'],
             capture_output=True,
             text=True,
             timeout=2,
             check=False,
+            env=_AP_COMMAND_ENV,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        message = f'hostapd_cli get_config failed: {error}'
+        message = f'iw SSID query failed for {interface}: {error}'
         if message != _last_ap_ssid_error:
             log(message)
         _last_ap_ssid_error = message
@@ -162,17 +240,24 @@ def get_ap_ssid(interface='wlan0'):
         output = '; '.join(
             value.strip() for value in (result.stdout, result.stderr) if value
         )
-        message = f'hostapd_cli get_config failed (exit {result.returncode}): {output}'
+        message = (
+            f'iw SSID query failed for {interface} '
+            f'(exit {result.returncode}): {output}'
+        )
         if message != _last_ap_ssid_error:
             log(message)
         _last_ap_ssid_error = message
         return None
 
-    _last_ap_ssid_error = None
-    for line in result.stdout.splitlines():
-        key, separator, value = line.partition('=')
-        if separator and key.strip() == 'ssid':
-            return value or None
+    match = re.search(r'^\s*ssid (.+)$', result.stdout, re.MULTILINE)
+    if match:
+        _last_ap_ssid_error = None
+        return match.group(1).strip() or None
+
+    message = f'iw SSID query returned no SSID for {interface}'
+    if message != _last_ap_ssid_error:
+        log(message)
+    _last_ap_ssid_error = message
     return None
 
 
